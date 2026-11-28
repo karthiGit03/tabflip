@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getNextCycle, pruneClosedTabs, recordVisit } from "../src/history.js";
+import { getNextCycle, isExcludedTabUrl, pruneClosedTabs, recordVisit } from "../src/history.js";
 
 test("records each activation at the front without duplicates", () => {
   const history = recordVisit(recordVisit(recordVisit([], 1), 3), 1);
   assert.deepEqual(history, [1, 3]);
 });
 
-test("cycles through visit order and reverses at both ends", () => {
-  const history = [2, 4, 3, 1];
-  const expected = [3, 4, 2, 4, 3, 1, 3];
-  let activeTabId = 1;
+test("cycles from newest to oldest and wraps to the newest tab", () => {
+  const history = [5, 2, 4, 1];
+  const expected = [2, 4, 1, 5, 2];
+  let activeTabId = 5;
   let cycleState;
 
   for (const expectedTabId of expected) {
@@ -21,14 +21,12 @@ test("cycles through visit order and reverses at both ends", () => {
   }
 });
 
-test("starts moving toward recent tabs from the oldest visit", () => {
-  const next = getNextCycle([2, 4, 3, 1], 1, null);
-  assert.equal(next?.tabId, 3);
+test("continues toward older visits from the current tab", () => {
+  assert.equal(getNextCycle([5, 2, 4, 1], 2, null)?.tabId, 4);
 });
 
-test("starts moving toward older tabs from the newest visit", () => {
-  const next = getNextCycle([2, 4, 3, 1], 2, null);
-  assert.equal(next?.tabId, 4);
+test("wraps from the oldest visit to the newest", () => {
+  assert.equal(getNextCycle([5, 2, 4, 1], 1, null)?.tabId, 5);
 });
 
 test("does not add open tabs that are absent from recorded history", () => {
@@ -44,7 +42,15 @@ test("does not cycle with fewer than two recorded tabs", () => {
 });
 
 test("restarts from the active tab when a stale cycle no longer matches", () => {
-  const history = [2, 4, 3, 1];
-  const staleCycle = { tabIds: history, index: 2, direction: -1 };
-  assert.equal(getNextCycle(history, 2, staleCycle)?.tabId, 4);
+  const history = [5, 2, 4, 1];
+  const staleCycle = { tabIds: history, index: 1 };
+  assert.equal(getNextCycle(history, 5, staleCycle)?.tabId, 2);
 });
+
+test("excludes localhost development tabs", () => {
+  assert.equal(isExcludedTabUrl("http://localhost:3000/home"), true);
+  assert.equal(isExcludedTabUrl("http://127.0.0.1:5173/"), true);
+  assert.equal(isExcludedTabUrl("http://app.localhost/"), true);
+  assert.equal(isExcludedTabUrl("https://mail.google.com/"), false);
+});
+

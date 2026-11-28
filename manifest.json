@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TabFlip",
-  "version": "0.8.1",
-  "description": "Cycle through recently active Chrome tabs with Alt+Q.",
+  "version": "1.2.0",
+  "description": "Switch through recently used Chrome tabs like Alt+Tab with Alt+Q.",
   "permissions": ["tabs", "storage"],
   "icons": {
     "16": "assets/icons/icon16.png",
@@ -25,8 +25,7 @@
   "commands": {
     "cycle-recent-tabs": {
       "suggested_key": { "default": "Alt+Q" },
-      "description": "Switch to the next recently active tab"
+      "description": "Move through recent tabs while Alt is held"
     }
   }
 }
-

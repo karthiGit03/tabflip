@@ -4,14 +4,11 @@ TabFlip is a lightweight Chrome extension for moving through recently used tabs 
 
 ## Features
 
-- Switches directly to the next tab in recent-use order.
-- Reverses direction at each end of the recorded history instead of wrapping to unrelated tabs.
-- Works across Chrome windows.
-- Uses the supplied black-and-white swirl logo in a rounded-square icon.
-- Keeps history for the current Chrome session, including while you switch to another app.
-- Removes closed tabs and does not add every open tab to the cycle.
-
-For example, if the recorded visit order is `1 → 3 → 4 → 2`, cycling from `1` continues `3 → 4 → 2 → 4 → 3 → 1`.
+- Hold Alt and tap Q to move through tabs in recent-use order.
+- The switcher stays over the active page while Alt is held and closes as soon as you release it.
+- Use Enter to select or Esc to cancel.
+- Works across Chrome windows and leaves out localhost development tabs. The switcher opens in a compact, focused window at the top-left so it can receive Alt release.
+- Includes the supplied rounded-square swirl icon.
 
 ## Technologies
 
@@ -40,7 +37,9 @@ This link downloads the current source snapshot and works without a GitHub Relea
 
 1. Check that **Alt+Q** is assigned at `chrome://extensions/shortcuts`.
 2. Switch through the tabs you want TabFlip to remember.
-3. Press **Alt+Q** to cycle through them. It reverses direction at either end.
+3. Press **Alt+Q** to open the switcher.
+4. Keep Alt held and tap Q to move through recent tabs. Release Alt to switch.
+5. Press Enter to select or Esc to cancel.
 
 TabFlip remembers activated tabs for the current Chrome session. It works across Chrome windows and skips tabs you have not visited.
 
@@ -48,23 +47,21 @@ TabFlip remembers activated tabs for the current Chrome session. It works across
 
 ```text
 TabFlip/
-├── manifest.json          # Chrome extension configuration
-├── assets/
-│   └── icons/              # Toolbar and extension icons
-│       ├── icon16.png
-│       ├── icon32.png
-│       ├── icon48.png
-│       └── icon128.png
-├── package.json           # Dependency-free test and syntax-check scripts
+├── assets/icons/           # Extension icons
 ├── src/
-│   ├── background.js      # Chrome event handlers and tab switching
-│   └── history.js         # Pure recent-history and cycling logic
+│   ├── background.js       # Tab history and switching logic
+│   ├── history.js          # Recent-use ordering and filtering
+│   └── switcher.js         # Switcher keyboard and display behavior
+├── switcher.html           # Focused switcher window
+├── switcher.css            # Switcher window styling
 ├── tests/
-│   ├── history.test.js    # Recent order, reverse cycling, and pruning tests
-│   └── manifest.test.js   # Manifest and service worker checks
-├── CONTRIBUTING.md        # Contribution workflow
-├── LICENSE                # Project license
-└── README.md
+│   ├── history.test.js     # History behavior tests
+│   └── manifest.test.js    # Extension configuration checks
+├── manifest.json
+├── package.json
+├── README.md
+├── CONTRIBUTING.md
+└── LICENSE
 ```
 
 ## Run checks
@@ -85,6 +82,16 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the proje
 ## License
 
 See [LICENSE](LICENSE).
+
+
+
+
+
+
+
+
+
+
 
 
 

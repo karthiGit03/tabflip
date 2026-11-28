@@ -9,10 +9,19 @@ export function pruneClosedTabs(history, openTabIds) {
   return [...new Set(history)].filter((id) => openIds.has(id));
 }
 
-/**
- * Pick the next tab and updated ping-pong position.
- * History is ordered newest first; cycling reverses at either end.
- */
+/** Local development servers should not appear in the tab switcher. */
+export function isExcludedTabUrl(url) {
+  if (!url) return false;
+  try {
+    const hostname = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return hostname === "localhost" || hostname.endsWith(".localhost") ||
+      hostname === "127.0.0.1" || hostname === "::1" || hostname === "0.0.0.0";
+  } catch {
+    return false;
+  }
+}
+
+/** Advance from most recent to oldest, wrapping to the most recent tab. */
 export function getNextCycle(history, activeTabId, cycleState) {
   if (history.length < 2) return null;
 
@@ -20,22 +29,13 @@ export function getNextCycle(history, activeTabId, cycleState) {
     cycleState.tabIds.every((id, index) => id === history[index]) &&
     Number.isInteger(cycleState.index) &&
     cycleState.index >= 0 && cycleState.index < history.length &&
-    history[cycleState.index] === activeTabId &&
-    (cycleState.direction === 1 || cycleState.direction === -1);
+    history[cycleState.index] === activeTabId;
   const currentIndex = cycleMatches ? cycleState.index : history.indexOf(activeTabId);
   if (currentIndex < 0) return null;
 
-  let direction = cycleMatches ? cycleState.direction : (currentIndex === 0 ? 1 : -1);
-  let index = currentIndex + direction;
-  if (index < 0 || index >= history.length) {
-    direction *= -1;
-    index = currentIndex + direction;
-  }
-
+  const index = (currentIndex + 1) % history.length;
   return {
     tabId: history[index],
-    cycleState: { tabIds: [...history], index, direction }
+    cycleState: { tabIds: [...history], index }
   };
 }
-
-
