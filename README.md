@@ -4,17 +4,17 @@ TabFlip is a lightweight Chrome extension for moving through recently used tabs 
 
 ## Features
 
-- Hold Alt and tap Q to move through tabs in recent-use order.
-- The switcher stays over the active page while Alt is held and closes as soon as you release it.
+- Hold Alt and tap Q to move through recently used tabs.
+- A small switcher appears at the top-left of the current page and closes when you release Alt.
 - Use Enter to select or Esc to cancel.
-- Works across Chrome windows and leaves out localhost development tabs. The switcher opens in a compact, focused window at the top-left so it can receive Alt release.
+- Works across Chrome windows and leaves out localhost development tabs.
 - Includes the supplied rounded-square swirl icon.
 
 ## Technologies
 
 - Chrome Extensions Manifest V3
 - JavaScript ES modules
-- Chrome Tabs, Commands, and Storage APIs
+- Chrome Tabs and Storage APIs
 - Node.js built-in test runner for unit tests
 
 There are no runtime or development package dependencies.
@@ -35,25 +35,23 @@ This link downloads the current source snapshot and works without a GitHub Relea
 
 ## First run and use
 
-1. Check that **Alt+Q** is assigned at `chrome://extensions/shortcuts`.
-2. Switch through the tabs you want TabFlip to remember.
-3. Press **Alt+Q** to open the switcher.
-4. Keep Alt held and tap Q to move through recent tabs. Release Alt to switch.
-5. Press Enter to select or Esc to cancel.
+1. Reload TabFlip in `chrome://extensions` and allow website access if Chrome asks.
+2. Visit and switch between the tabs you want it to remember.
+3. Hold **Alt**, tap **Q** to move through recent tabs, then release **Alt** to switch.
+4. Press **Esc** to cancel, or **Enter** to choose the highlighted tab.
 
-TabFlip remembers activated tabs for the current Chrome session. It works across Chrome windows and skips tabs you have not visited.
+TabFlip runs on regular HTTP and HTTPS pages. It remembers recent tabs through extension reloads and clears its history when Chrome starts again. Chrome internal pages such as `chrome://extensions` cannot run the switcher.
 
+TabFlip asks to run on HTTP and HTTPS websites so it can catch Alt+Q and Alt release immediately. It only reads tab titles and addresses for the switcher; it does not send browsing data anywhere.
 ## Project structure
 
 ```text
 TabFlip/
 ├── assets/icons/           # Extension icons
 ├── src/
-│   ├── background.js       # Tab history and switching logic
-│   ├── history.js          # Recent-use ordering and filtering
-│   └── switcher.js         # Switcher keyboard and display behavior
-├── switcher.html           # Focused switcher window
-├── switcher.css            # Switcher window styling
+│   ├── background.js       # Recent-tab history and switching
+│   ├── content-switcher.js # Preloaded, compact page overlay
+│   └── history.js          # Recent-use ordering and URL filtering
 ├── tests/
 │   ├── history.test.js     # History behavior tests
 │   └── manifest.test.js    # Extension configuration checks
@@ -63,7 +61,6 @@ TabFlip/
 ├── CONTRIBUTING.md
 └── LICENSE
 ```
-
 ## Run checks
 
 Install Node.js, then run:
@@ -82,6 +79,14 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the proje
 ## License
 
 See [LICENSE](LICENSE).
+
+
+
+
+
+
+
+
 
 
 

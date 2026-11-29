@@ -1,194 +1,149 @@
 import { isExcludedTabUrl, pruneClosedTabs, recordVisit } from "./history.js";
 
 const HISTORY_KEY = "recentTabIds";
-const PENDING_KEY = "pendingTabIds";
-const SWITCHER_KEY = "switcherState";
-const EXTENSION_URL = chrome.runtime.getURL("");
-
+const LEGACY_PREWARM_KEY = "prewarmedWindowId";
+const LEGACY_SWITCHER_KEY = "switcherState";
 let activationQueue = Promise.resolve();
-let commandQueue = Promise.resolve();
 
-function isExtensionTab(tab) {
-  return tab?.url?.startsWith(EXTENSION_URL) || tab?.pendingUrl?.startsWith(EXTENSION_URL);
+async function removeOldHelperWindow() {
+  const [local, session, windows] = await Promise.all([
+    chrome.storage.local.get(HISTORY_KEY),
+    chrome.storage.session.get([LEGACY_SWITCHER_KEY, HISTORY_KEY]),
+    chrome.windows.getAll({ populate: true })
+  ]);
+  const oldIds = new Set(windows
+    .filter((window) => window.tabs?.some((tab) => tab.url?.startsWith(chrome.runtime.getURL("switcher.html"))))
+    .map((window) => window.id));
+  await Promise.all([...oldIds].map((windowId) => chrome.windows.remove(windowId).catch(() => {})));
+
+  if (!Array.isArray(local[HISTORY_KEY]) && Array.isArray(session[HISTORY_KEY])) {
+    await chrome.storage.local.set({ [HISTORY_KEY]: session[HISTORY_KEY] });
+  }
+  await Promise.all([
+    chrome.storage.local.remove(LEGACY_PREWARM_KEY),
+    chrome.storage.session.remove([LEGACY_PREWARM_KEY, LEGACY_SWITCHER_KEY, HISTORY_KEY, "pendingTabIds"])
+  ]);
+}
+
+async function seedActiveTabs() {
+  const [stored, tabs] = await Promise.all([
+    chrome.storage.local.get(HISTORY_KEY),
+    chrome.tabs.query({ active: true })
+  ]);
+  const history = Array.isArray(stored[HISTORY_KEY]) ? [...stored[HISTORY_KEY]] : [];
+  const activeTabs = tabs.filter(isEligibleTab).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  for (const tab of activeTabs) if (!history.includes(tab.id)) history.push(tab.id);
+  if (history.length !== (stored[HISTORY_KEY] || []).length) {
+    await chrome.storage.local.set({ [HISTORY_KEY]: history });
+  }
+}
+
+async function clearHistoryForBrowserStart() {
+  await chrome.storage.local.remove(HISTORY_KEY);
+}
+
+let readyPromise = removeOldHelperWindow().catch((error) => {
+  console.error("TabFlip could not clean up its old helper window:", error);
+});
+
+function isSupportedTab(tab) {
+  return tab?.id !== undefined && /^https?:\/\//i.test(tab.url || "");
 }
 
 function isEligibleTab(tab) {
-  return tab?.id !== undefined && !isExtensionTab(tab) && !isExcludedTabUrl(tab.url || tab.pendingUrl);
+  return isSupportedTab(tab) && !isExcludedTabUrl(tab.url);
 }
 
-async function getItems(tabIds) {
+async function injectIntoOpenTabs() {
+  await readyPromise;
   const tabs = await chrome.tabs.query({});
-  const openById = new Map(tabs.filter(isEligibleTab).map((tab) => [tab.id, tab]));
-  return tabIds.map((id) => openById.get(id)).filter(Boolean).map((tab) => ({
-    id: tab.id,
-    title: tab.title || "Untitled tab",
-    url: tab.url || "",
-    favIconUrl: tab.favIconUrl || "",
-    windowId: tab.windowId
+  await Promise.all(tabs.filter(isSupportedTab).map((tab) =>
+    chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ["src/content-switcher.js"]
+    }).catch((error) => console.warn(`TabFlip could not attach to tab ${tab.id}:`, error))
+  ));
+}
+
+chrome.runtime.onInstalled.addListener(() => readyPromise.then(seedActiveTabs).then(injectIntoOpenTabs));
+chrome.runtime.onStartup.addListener(() => {
+  readyPromise = readyPromise
+    .then(clearHistoryForBrowserStart)
+    .then(seedActiveTabs)
+    .catch((error) => console.error("TabFlip could not initialize browser-session history:", error));
+  return readyPromise.then(injectIntoOpenTabs);
+});
+
+async function beginSwitcher(tab) {
+  await readyPromise;
+  await activationQueue;
+  if (!isSupportedTab(tab)) return null;
+
+  const stored = await chrome.storage.local.get(HISTORY_KEY);
+  const originIsEligible = isEligibleTab(tab);
+  let history = Array.isArray(stored[HISTORY_KEY]) ? stored[HISTORY_KEY] : [];
+  if (originIsEligible && !history.includes(tab.id)) history = recordVisit(history, tab.id);
+
+  const loadedTabs = await Promise.all(history.map((id) => chrome.tabs.get(id).catch(() => null)));
+  const openById = new Map(loadedTabs.filter(isEligibleTab).map((item) => [item.id, item]));
+  history = pruneClosedTabs(history, openById.keys());
+  await chrome.storage.local.set({ [HISTORY_KEY]: history });
+
+  const activeIndex = history.indexOf(tab.id);
+  if (history.length < (originIsEligible ? 2 : 1)) return null;
+  const items = history.map((id) => openById.get(id)).filter(Boolean).map((item) => ({
+    id: item.id,
+    title: item.title || "Untitled tab",
+    url: item.url || "",
+    favIconUrl: item.favIconUrl || "",
+    windowId: item.windowId
   }));
+  if (items.length < (originIsEligible ? 2 : 1)) return null;
+
+  return {
+    originTabId: tab.id,
+    tabIds: items.map((item) => item.id),
+    index: activeIndex < 0 ? 0 : (activeIndex + 1) % items.length,
+    items
+  };
 }
 
-async function closeSwitcherWindow(state) {
-  if (state?.switcherWindowId === undefined) return;
-  await chrome.windows.remove(state.switcherWindowId).catch(() => {});
-}
+async function commitTab(originTabId, selectedTabId) {
+  await readyPromise;
+  await activationQueue;
+  if (!Number.isInteger(originTabId) || !Number.isInteger(selectedTabId) || originTabId === selectedTabId) return;
 
-async function clearSwitcher(state) {
-  await chrome.storage.session.remove(SWITCHER_KEY);
-  await closeSwitcherWindow(state);
+  const [storedHistory, target] = await Promise.all([
+    chrome.storage.local.get(HISTORY_KEY),
+    chrome.tabs.get(selectedTabId).catch(() => null)
+  ]);
+  const history = Array.isArray(storedHistory[HISTORY_KEY]) ? storedHistory[HISTORY_KEY] : [];
+  if (!isEligibleTab(target) || !history.includes(selectedTabId)) return;
+
+  await chrome.storage.local.set({ [HISTORY_KEY]: recordVisit(history, selectedTabId) });
+  try {
+    if (target.windowId !== undefined) await chrome.windows.update(target.windowId, { focused: true });
+    await chrome.tabs.update(selectedTabId, { active: true });
+  } catch (error) {
+    await chrome.storage.local.set({ [HISTORY_KEY]: history });
+    console.error("TabFlip could not activate the selected tab:", error);
+  }
 }
 
 async function recordActivation(tabId) {
+  await readyPromise;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab || isExtensionTab(tab)) return;
-
-  const stored = await chrome.storage.session.get([HISTORY_KEY, PENDING_KEY, SWITCHER_KEY]);
-  const state = stored[SWITCHER_KEY];
-  if (state && state.originTabId !== tabId) {
-    await clearSwitcher(state);
-  }
   if (!isEligibleTab(tab)) return;
-
-  const pending = Array.isArray(stored[PENDING_KEY]) ? stored[PENDING_KEY] : [];
-  if (pending.includes(tabId)) {
-    const remaining = pending.filter((id) => id !== tabId);
-    if (remaining.length) await chrome.storage.session.set({ [PENDING_KEY]: remaining });
-    else await chrome.storage.session.remove(PENDING_KEY);
-    return;
-  }
-
+  const stored = await chrome.storage.local.get(HISTORY_KEY);
   const history = Array.isArray(stored[HISTORY_KEY]) ? stored[HISTORY_KEY] : [];
-  await chrome.storage.session.set({ [HISTORY_KEY]: recordVisit(history, tabId) });
+  await chrome.storage.local.set({ [HISTORY_KEY]: recordVisit(history, tabId) });
 }
 
 async function removeClosedTab(tabId) {
-  const stored = await chrome.storage.session.get([HISTORY_KEY, PENDING_KEY, SWITCHER_KEY]);
+  await readyPromise;
+  const stored = await chrome.storage.local.get(HISTORY_KEY);
   const history = Array.isArray(stored[HISTORY_KEY]) ? stored[HISTORY_KEY] : [];
-  const pending = Array.isArray(stored[PENDING_KEY]) ? stored[PENDING_KEY] : [];
-  await chrome.storage.session.set({ [HISTORY_KEY]: history.filter((id) => id !== tabId) });
-
-  const remaining = pending.filter((id) => id !== tabId);
-  if (remaining.length) await chrome.storage.session.set({ [PENDING_KEY]: remaining });
-  else await chrome.storage.session.remove(PENDING_KEY);
-
-  const state = stored[SWITCHER_KEY];
-  if (!state) return;
-  if (state.originTabId === tabId) {
-    await clearSwitcher(state);
-    return;
-  }
-  if (!state.tabIds.includes(tabId)) return;
-
-  const removedIndex = state.tabIds.indexOf(tabId);
-  const tabIds = state.tabIds.filter((id) => id !== tabId);
-  if (!tabIds.length) {
-    await clearSwitcher(state);
-    return;
-  }
-  const index = Math.max(0, Math.min(state.index - (removedIndex < state.index ? 1 : 0), tabIds.length - 1));
-  const nextState = { ...state, tabIds, index };
-  const items = await getItems(tabIds);
-  await chrome.storage.session.set({ [SWITCHER_KEY]: nextState });
-  chrome.runtime.sendMessage({ type: "tabflip-update", state: nextState, items }).catch(() => {});
-}
-
-async function updateOpenSwitcher(state) {
-  const tabs = await chrome.tabs.query({});
-  const openIds = new Set(tabs.filter(isEligibleTab).map((tab) => tab.id));
-  const tabIds = pruneClosedTabs(state.tabIds, openIds);
-  if (!tabIds.length) {
-    await clearSwitcher(state);
-    return;
-  }
-
-  const nextState = { ...state, tabIds, index: (state.index + 1) % tabIds.length };
-  const items = await getItems(tabIds);
-  await chrome.storage.session.set({ [SWITCHER_KEY]: nextState });
-  chrome.runtime.sendMessage({ type: "tabflip-update", state: nextState, items }).catch(() => {});
-}
-
-async function openSwitcher(activeTab, storedHistory) {
-  const tabs = await chrome.tabs.query({});
-  const openById = new Map(tabs.filter(isEligibleTab).map((tab) => [tab.id, tab]));
-  let history = pruneClosedTabs(Array.isArray(storedHistory) ? storedHistory : [], openById.keys());
-  if (!history.includes(activeTab.id)) history = recordVisit(history, activeTab.id);
-  const activeIndex = history.indexOf(activeTab.id);
-  const index = history.length > 1 ? (activeIndex + 1 + history.length) % history.length : -1;
-  if (index < 0) {
-    await chrome.storage.session.set({ [HISTORY_KEY]: history });
-    return;
-  }
-
-  const state = {
-    originTabId: activeTab.id,
-    originWindowId: activeTab.windowId,
-    tabIds: history,
-    index
-  };
-  await chrome.storage.session.set({ [HISTORY_KEY]: history, [SWITCHER_KEY]: state });
-
-  try {
-    const popup = await chrome.windows.create({
-      url: chrome.runtime.getURL("switcher.html"),
-      type: "popup",
-      focused: true,
-      width: 720,
-      height: 580,
-      left: 24,
-      top: 40
-    });
-    if (!popup?.id) throw new Error("Chrome did not return a switcher window ID.");
-    await chrome.storage.session.set({ [SWITCHER_KEY]: { ...state, switcherWindowId: popup.id } });
-  } catch (error) {
-    await chrome.storage.session.remove(SWITCHER_KEY);
-    console.error("TabFlip could not open its switcher window:", error);
-  }
-}
-
-async function handleShortcut() {
-  const stored = await chrome.storage.session.get([HISTORY_KEY, SWITCHER_KEY]);
-  const state = stored[SWITCHER_KEY];
-  if (state) {
-    await updateOpenSwitcher(state);
-    return;
-  }
-
-  const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!isEligibleTab(activeTab) || activeTab.windowId === undefined) return;
-  let history = Array.isArray(stored[HISTORY_KEY]) ? stored[HISTORY_KEY] : [];
-  if (!history.includes(activeTab.id)) history = recordVisit(history, activeTab.id);
-  await chrome.storage.session.set({ [HISTORY_KEY]: history });
-  await openSwitcher(activeTab, history);
-}
-
-async function finishSwitcher(selectedIndex) {
-  const stored = await chrome.storage.session.get([HISTORY_KEY, PENDING_KEY, SWITCHER_KEY]);
-  const state = stored[SWITCHER_KEY];
-  if (!state) return;
-  await chrome.storage.session.remove(SWITCHER_KEY);
-  await closeSwitcherWindow(state);
-  if (selectedIndex === null) return;
-
-  const items = await getItems(state.tabIds);
-  const selected = items[selectedIndex];
-  if (!selected || selected.id === state.originTabId) return;
-
-  const history = Array.isArray(stored[HISTORY_KEY]) ? stored[HISTORY_KEY] : state.tabIds;
-  const pending = Array.isArray(stored[PENDING_KEY]) ? stored[PENDING_KEY] : [];
-  await chrome.storage.session.set({
-    [HISTORY_KEY]: recordVisit(history, selected.id),
-    [PENDING_KEY]: [...new Set([...pending, selected.id])]
-  });
-
-  try {
-    if (selected.windowId !== undefined) await chrome.windows.update(selected.windowId, { focused: true });
-    await chrome.tabs.update(selected.id, { active: true });
-  } catch (error) {
-    const current = await chrome.storage.session.get([HISTORY_KEY, PENDING_KEY]);
-    await chrome.storage.session.set({ [HISTORY_KEY]: (current[HISTORY_KEY] || []).filter((id) => id !== selected.id) });
-    await chrome.storage.session.remove(PENDING_KEY);
-    console.error("TabFlip could not activate the selected tab:", error);
-  }
+  await chrome.storage.local.set({ [HISTORY_KEY]: history.filter((id) => id !== tabId) });
 }
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
@@ -196,47 +151,26 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
     console.error("TabFlip could not record an activation:", error);
   });
 });
-
 chrome.tabs.onRemoved.addListener((tabId) => {
   activationQueue = activationQueue.then(() => removeClosedTab(tabId)).catch((error) => {
     console.error("TabFlip could not remove a closed tab:", error);
   });
 });
 
-chrome.windows.onRemoved.addListener(async (windowId) => {
-  const stored = await chrome.storage.session.get(SWITCHER_KEY);
-  if (stored[SWITCHER_KEY]?.switcherWindowId === windowId) {
-    await chrome.storage.session.remove(SWITCHER_KEY);
-  }
-});
-
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!sender.url?.startsWith(chrome.runtime.getURL("switcher.html"))) return;
-  if (message?.type === "tabflip-switcher-ready") {
-    void (async () => {
-      const stored = await chrome.storage.session.get(SWITCHER_KEY);
-      const state = stored[SWITCHER_KEY];
-      if (!state) return sendResponse(null);
-      return sendResponse({ state, items: await getItems(state.tabIds) });
-    })().catch((error) => {
-      console.error("TabFlip could not load its switcher:", error);
+  const tab = sender.tab;
+  if (!tab || !isSupportedTab(tab)) return;
+
+  if (message?.type === "tabflip-open") {
+    void beginSwitcher(tab).then(sendResponse).catch((error) => {
+      console.error("TabFlip could not build its recent-tab list:", error);
       sendResponse(null);
     });
     return true;
   }
-  if (message?.type === "tabflip-commit" || message?.type === "tabflip-cancel") {
-    void finishSwitcher(message.type === "tabflip-cancel" ? null : message.index).catch((error) => {
-      console.error("TabFlip could not finish switching:", error);
+  if (message?.type === "tabflip-commit") {
+    void commitTab(tab.id, message.selectedTabId).catch((error) => {
+      console.error("TabFlip could not complete the tab switch:", error);
     });
   }
 });
-
-chrome.commands.onCommand.addListener((command) => {
-  if (command !== "cycle-recent-tabs") return;
-  commandQueue = commandQueue.then(handleShortcut).catch((error) => {
-    console.error("TabFlip could not update its switcher:", error);
-  });
-});
-
-
-
